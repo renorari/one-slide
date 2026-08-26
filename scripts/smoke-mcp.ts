@@ -18,6 +18,14 @@ console.log(
 const info = await client.callTool({ name: "get_slide_info", arguments: {} });
 console.log("get_slide_info:", (info.content as any[])[0].text);
 
+const before = await client.callTool({ name: "get_slide_source", arguments: {} });
+const original = (before.content as any[])[0].text as string;
+
+const modified = original.replace("one-slide</h1>", "HMR テスト</h1>");
+await client.callTool({ name: "set_slide_source", arguments: { source: modified } });
+const after = await client.callTool({ name: "get_slide_source", arguments: {} });
+console.log("set_slide_source:", (after.content as any[])[0].text.includes("HMR テスト") ? "反映OK" : "反映NG");
+
 const shot = await client.callTool({ name: "capture_screenshot", arguments: {} });
 const image = (shot.content as any[])[0];
 console.log(
@@ -28,6 +36,9 @@ console.log(
 );
 const { writeFile } = await import("node:fs/promises");
 await writeFile("smoke-screenshot.png", Buffer.from(image.data, "base64"));
+
+await client.callTool({ name: "set_slide_source", arguments: { source: original } });
+console.log("slide.tsx を元に戻しました");
 
 await client.close();
 process.exit(0);
