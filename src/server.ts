@@ -1,49 +1,103 @@
-import { fileURLToPath } from "node:url";
-import { createServer, type ViteDevServer } from "vite";
-import react from "@vitejs/plugin-react";
-import { renderApiPlugin } from "./api";
+import http from "node:http";
+import { bundleSlide } from "./bundle";
+import { renderPng, closeBrowser } from "./render";
+import { buildShell } from "./shell";
+import { MAX_BODY_BYTES, MAX_CONCURRENT_RENDERS, PORT, RATE_LIMIT_PER_MINUTE } from "./config";
 
-export const BASE_PORT = 5180;
-const PROJECT_ROOT = fileURLToPath(new URL("..", import.meta.url));
+const hits = new Map<string, number[]>();
+let activeRenders = 0;
 
-export interface RunningServer {
-  url: string;
-  port: number;
+function sendJson(res: http.ServerResponse, status: number, body: unknown): void {
+  res.statusCode = status;
+  res.setHeader("content-type", "application/json");
+  res.end(JSON.stringify(body));
 }
 
-/** 指定ポートで one-slide のプレビューが既に動いているか確認する */
-async function isOneSlideRunning(port: number): Promise<boolean> {
-  try {
-    const res = await fetch(`http://localhost:${port}/`, {
-      signal: AbortSignal.timeout(1500),
+/** IPごとのスライディングウィンドウ (1分) レート制限 */
+function isRateLimited(ip: string): boolean {
+  const now = Date.now();
+  const recent = (hits.get(ip) ?? []).filter((t) => t > now - 60_000);
+  if (recent.length >= RATE_LIMIT_PER_MINUTE) {
+    hits.set(ip, recent);
+    return true;
+  }
+  recent.push(now);
+  hits.set(ip, recent);
+  if (hits.size > 10_000) hits.clear();
+  return false;
+}
+
+function readBody(req: http.IncomingMessage): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const chunks: Buffer[] = [];
+    let size = 0;
+    let tooLarge = false;
+    req.on("data", (chunk: Buffer) => {
+      size += chunk.length;
+      if (size > MAX_BODY_BYTES) {
+        // 残りは読み捨ててコネクションを正常に終わらせる
+        if (!tooLarge) {
+          tooLarge = true;
+          reject(new Error("リクエストが大きすぎます (256KBまで)"));
+        }
+        return;
+      }
+      chunks.push(chunk);
     });
-    return (await res.text()).includes("<title>one-slide</title>");
-  } catch {
-    return false;
-  }
-}
-
-/** Vite dev server を起動する。BASE_PORT が埋まっていれば自動でインクリメントされる */
-export async function startServer(): Promise<RunningServer & { server: ViteDevServer }> {
-  const server = await createServer({
-    configFile: false,
-    root: PROJECT_ROOT,
-    plugins: [react(), renderApiPlugin()],
-    server: { port: BASE_PORT, strictPort: false },
-    logLevel: "info",
+    req.on("end", () => {
+      if (!tooLarge) resolve(Buffer.concat(chunks).toString("utf-8"));
+    });
+    req.on("error", reject);
   });
-  await server.listen();
-
-  const address = server.httpServer?.address();
-  const port =
-    typeof address === "object" && address !== null ? address.port : BASE_PORT;
-  return { server, port, url: `http://localhost:${port}` };
 }
 
-/** 既に起動していればそれを使い、なければ新規に起動する */
-export async function ensureServer(): Promise<RunningServer> {
-  if (await isOneSlideRunning(BASE_PORT)) {
-    return { port: BASE_PORT, url: `http://localhost:${BASE_PORT}` };
+const server = http.createServer(async (req, res) => {
+  res.setHeader("x-content-type-options", "nosniff");
+
+  if (req.method === "GET" && req.url === "/healthz") {
+    return sendJson(res, 200, { ok: true });
   }
-  return startServer();
+  if (req.method !== "POST" || req.url !== "/api/render") {
+    return sendJson(res, 404, { error: "not found" });
+  }
+
+  const ip =
+    req.headers["x-forwarded-for"]?.toString().split(",")[0].trim() ??
+    req.socket.remoteAddress ??
+    "unknown";
+  if (isRateLimited(ip)) {
+    return sendJson(res, 429, { error: "レート制限を超えました (30リクエスト/分)" });
+  }
+  if (activeRenders >= MAX_CONCURRENT_RENDERS) {
+    return sendJson(res, 429, { error: "同時レンダリング数の上限に達しています。時間をおいて再試行してください" });
+  }
+
+  activeRenders++;
+  try {
+    const payload = JSON.parse(await readBody(req));
+    if (typeof payload?.source !== "string") {
+      return sendJson(res, 400, { error: "body は { source: string } 形式のJSONにしてください" });
+    }
+    const html = buildShell(await bundleSlide(payload.source));
+    const png = await renderPng(html);
+    res.setHeader("content-type", "image/png");
+    res.setHeader("cache-control", "no-store");
+    res.end(png);
+  } catch (e) {
+    sendJson(res, 400, { error: e instanceof Error ? e.message : String(e) });
+  } finally {
+    activeRenders--;
+  }
+});
+
+server.listen(PORT, () => {
+  console.log(`one-slide render API listening on :${PORT}`);
+});
+
+for (const signal of ["SIGINT", "SIGTERM"] as const) {
+  process.on(signal, async () => {
+    server.close();
+    await closeBrowser();
+    process.exit(0);
+  });
 }
