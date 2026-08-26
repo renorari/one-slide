@@ -15,7 +15,8 @@
   "type": "module",
   "scripts": {
     "dev": "tsx src/cli.ts dev",
-    "mcp": "tsx src/cli.ts mcp"
+    "mcp": "tsx src/cli.ts mcp",
+    "build": "vite build"
   },
   "dependencies": {
     "@modelcontextprotocol/sdk": "^1.12.0",
