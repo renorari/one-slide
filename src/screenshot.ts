@@ -11,6 +11,8 @@ export async function captureScreenshot(url: string): Promise<Buffer> {
   });
   try {
     await page.goto(url, { waitUntil: "networkidle" });
+    const error = page.locator("#slide-error");
+    if ((await error.count()) > 0) throw new Error(await error.innerText());
     const canvas = page.locator("#slide-canvas");
     await canvas.waitFor();
     return await canvas.screenshot({ type: "png" });

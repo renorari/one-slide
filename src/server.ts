@@ -1,6 +1,7 @@
 import { fileURLToPath } from "node:url";
 import { createServer, type ViteDevServer } from "vite";
 import react from "@vitejs/plugin-react";
+import { renderApiPlugin } from "./api";
 
 export const BASE_PORT = 5180;
 const PROJECT_ROOT = fileURLToPath(new URL("..", import.meta.url));
@@ -27,7 +28,7 @@ export async function startServer(): Promise<RunningServer & { server: ViteDevSe
   const server = await createServer({
     configFile: false,
     root: PROJECT_ROOT,
-    plugins: [react()],
+    plugins: [react(), renderApiPlugin()],
     server: { port: BASE_PORT, strictPort: false },
     logLevel: "info",
   });

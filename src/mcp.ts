@@ -77,6 +77,33 @@ export async function startMcpServer(): Promise<void> {
     },
   );
 
+  server.registerTool(
+    "render_source",
+    {
+      title: "Render source",
+      description:
+        "任意のTSXソース (default export のReactコンポーネント) を 1920x1080 の PNG としてレンダリングする。slide.tsx は変更しない",
+      inputSchema: {
+        source: z.string().describe("レンダリングするTSXソースコード (default export のReactコンポーネント)"),
+      },
+    },
+    async ({ source }) => renderViaApi(url, { source }),
+  );
+
+  server.registerTool(
+    "render_template",
+    {
+      title: "Render template",
+      description:
+        "テンプレート名とデータから 1920x1080 の PNG を生成する (slide.tsx は変更しない)。現在使えるテンプレート: comparison-cards",
+      inputSchema: {
+        template: z.enum(["comparison-cards"]).describe("テンプレート名"),
+        data: z.record(z.string(), z.any()).describe("テンプレートに渡すprops (例: { columns: [...] })"),
+      },
+    },
+    async ({ template, data }) => renderViaApi(url, { template, data }),
+  );
+
   const transport = new StdioServerTransport();
   await server.connect(transport);
 
@@ -84,4 +111,20 @@ export async function startMcpServer(): Promise<void> {
     await closeBrowser();
     process.exit(0);
   });
+}
+
+/** POST /api/render を呼んでPNGをMCPの画像コンテンツとして返す */
+async function renderViaApi(url: string, payload: Record<string, unknown>) {
+  const res = await fetch(`${url}/api/render`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify(payload),
+  });
+  if (!res.ok) {
+    return { content: [{ type: "text" as const, text: `レンダリング失敗: ${await res.text()}` }], isError: true };
+  }
+  const png = Buffer.from(await res.arrayBuffer());
+  return {
+    content: [{ type: "image" as const, data: png.toString("base64"), mimeType: "image/png" as const }],
+  };
 }
